@@ -1,0 +1,173 @@
+import { CATEGORY_IDS, CURRENCIES, type AppData, type CategoryId, type CurrencyCode, type LineItem, type Settings, type Transaction, type TransactionSource } from "../types";
+import { isCategoryId } from "./categories";
+import { uid } from "./ids";
+
+export const STORAGE_KEY = "receipt-ledger:v1";
+export const EXPORT_APP_ID = "receipt-ledger";
+
+const SOURCES: TransactionSource[] = ["image-ocr", "pdf-text", "pdf-ocr", "text", "csv", "manual", "sample"];
+
+export function defaultSettings(): Settings {
+  return {
+    currency: "USD",
+    monthlyBudget: 100000,
+    categoryBudgets: {
+      groceries: 40000,
+      dining: 15000,
+      transport: 15000,
+      utilities: 18000,
+      health: 10000,
+      shopping: 25000,
+      entertainment: 10000,
+      travel: 0,
+      home: 15000,
+      other: 5000,
+    },
+    dateOrder: "DMY",
+  };
+}
+
+export function emptyData(): AppData {
+  return { version: 1, settings: defaultSettings(), transactions: [] };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function cents(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 9_999_999_999 ? Math.round(v) : null;
+}
+
+function isIsoDate(v: unknown): v is string {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function sanitizeItem(v: unknown): LineItem | null {
+  if (!isRecord(v)) return null;
+  const amount = cents(v.amount);
+  if (amount === null || typeof v.description !== "string") return null;
+  const qty = typeof v.qty === "number" && Number.isFinite(v.qty) && v.qty > 0 ? v.qty : 1;
+  return { id: typeof v.id === "string" && v.id ? v.id : uid(), description: v.description.slice(0, 200), qty, amount };
+}
+
+export function sanitizeTransaction(v: unknown): Transaction | null {
+  if (!isRecord(v)) return null;
+  const total = cents(v.total);
+  if (total === null || typeof v.merchant !== "string" || !v.merchant.trim() || !isIsoDate(v.date)) return null;
+  const items = Array.isArray(v.items) ? v.items.map(sanitizeItem).filter((i): i is LineItem => i !== null) : [];
+  return {
+    id: typeof v.id === "string" && v.id ? v.id : uid(),
+    merchant: v.merchant.trim().slice(0, 120),
+    date: v.date,
+    total,
+    tax: cents(v.tax) ?? 0,
+    category: isCategoryId(v.category) ? v.category : "other",
+    items,
+    notes: typeof v.notes === "string" ? v.notes.slice(0, 1000) : "",
+    source: SOURCES.includes(v.source as TransactionSource) ? (v.source as TransactionSource) : "manual",
+    createdAt: typeof v.createdAt === "string" && v.createdAt ? v.createdAt : new Date().toISOString(),
+  };
+}
+
+export function sanitizeSettings(v: unknown): Settings {
+  const base = defaultSettings();
+  if (!isRecord(v)) return base;
+  const categoryBudgets: Partial<Record<CategoryId, number>> = {};
+  const raw = isRecord(v.categoryBudgets) ? v.categoryBudgets : {};
+  for (const id of CATEGORY_IDS) {
+    const c = cents(raw[id]);
+    if (c !== null && c >= 0) categoryBudgets[id] = c;
+    else if (!isRecord(v.categoryBudgets)) categoryBudgets[id] = base.categoryBudgets[id];
+  }
+  const monthly = cents(v.monthlyBudget);
+  return {
+    currency: CURRENCIES.includes(v.currency as CurrencyCode) ? (v.currency as CurrencyCode) : base.currency,
+    monthlyBudget: monthly !== null && monthly >= 0 ? monthly : base.monthlyBudget,
+    categoryBudgets,
+    dateOrder: v.dateOrder === "MDY" ? "MDY" : "DMY",
+  };
+}
+
+export interface ValidationResult {
+  data: AppData;
+  skipped: number;
+}
+
+/** Strict validation for imported JSON. Throws on a wrong overall shape, skips bad individual transactions. */
+export function validateAppData(input: unknown): ValidationResult {
+  if (!isRecord(input)) throw new Error("This file is not a Receipt Ledger export (expected a JSON object).");
+  if (input.app !== undefined && input.app !== EXPORT_APP_ID) throw new Error("This JSON file was not exported by Receipt Ledger.");
+  if (input.version !== 1) throw new Error(`Unsupported data version: ${String(input.version)}.`);
+  if (!Array.isArray(input.transactions)) throw new Error("This file has no transactions list.");
+  const txns: Transaction[] = [];
+  const ids = new Set<string>();
+  let skipped = 0;
+  for (const raw of input.transactions) {
+    const t = sanitizeTransaction(raw);
+    if (!t || ids.has(t.id)) {
+      skipped++;
+      continue;
+    }
+    ids.add(t.id);
+    txns.push(t);
+  }
+  return { data: { version: 1, settings: sanitizeSettings(input.settings), transactions: txns }, skipped };
+}
+
+export function serializeData(data: AppData, exportedAt: string = new Date().toISOString()): string {
+  return JSON.stringify({ app: EXPORT_APP_ID, exportedAt, ...data }, null, 2);
+}
+
+export function parseDataJson(text: string): ValidationResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("This file is not valid JSON.");
+  }
+  return validateAppData(parsed);
+}
+
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Load from localStorage; corrupt or missing data falls back to an empty ledger rather than throwing. */
+export function loadData(storage: StorageLike | null = defaultStorage()): AppData {
+  if (!storage) return emptyData();
+  try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (!raw) return emptyData();
+    return validateAppData(JSON.parse(raw)).data;
+  } catch {
+    return emptyData();
+  }
+}
+
+export function saveData(data: AppData, storage: StorageLike | null = defaultStorage()): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(data));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearData(storage: StorageLike | null = defaultStorage()): void {
+  try {
+    storage?.removeItem(STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+}

@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+test-results
+playwright-report
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+*.log
+# Runtime assets copied from node_modules by `npm run vendor`
+public/vendor

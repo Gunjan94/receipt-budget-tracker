@@ -1,0 +1,197 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { findAmounts, parseReceiptText } from "../src/lib/parser";
+import { parseAmount, toDecimal } from "../src/lib/money";
+import { guessCategory } from "../src/lib/categories";
+import { csvToReceiptText, parseCsv } from "../src/lib/csvReceipt";
+
+const fixture = (name: string) => readFileSync(resolve(process.cwd(), "e2e/fixtures", name), "utf8");
+const opts = { today: "2026-06-15" };
+
+describe("parseAmount", () => {
+  it("parses receipt amounts strictly", () => {
+    expect(parseAmount("12.50", true)).toBe(1250);
+    expect(parseAmount("$1,234.56", true)).toBe(123456);
+    expect(parseAmount("12,50", true)).toBe(1250);
+    expect(parseAmount("1.234,56", true)).toBe(123456);
+    expect(parseAmount("(5.00)", true)).toBe(-500);
+    expect(parseAmount("-2.00", true)).toBe(-200);
+    expect(parseAmount("12", true)).toBeNull();
+    expect(parseAmount("abc", true)).toBeNull();
+  });
+  it("accepts looser user input", () => {
+    expect(parseAmount("12")).toBe(1200);
+    expect(parseAmount("12.5")).toBe(1250);
+    expect(parseAmount("1,234")).toBe(123400);
+    expect(parseAmount("")).toBeNull();
+  });
+  it("formats decimals", () => {
+    expect(toDecimal(1250)).toBe("12.50");
+    expect(toDecimal(-5)).toBe("-0.05");
+  });
+});
+
+describe("findAmounts", () => {
+  it("ignores dates, percentages and phone-like numbers", () => {
+    expect(findAmounts("Date 12.05.2024 GST 9.00% Tel 555-0142")).toEqual([]);
+    expect(findAmounts("Latte 2 x 4.50   9.00").map((a) => a.cents)).toEqual([450, 900]);
+  });
+  it("reads currency symbols and negatives", () => {
+    expect(findAmounts("Discount  -S$2.00").map((a) => a.cents)).toEqual([-200]);
+    expect(findAmounts("Total €45,90").map((a) => a.cents)).toEqual([4590]);
+  });
+  it("does not treat a spaced hyphen as a minus sign", () => {
+    expect(findAmounts("Latte - 4.50").map((a) => a.cents)).toEqual([450]);
+  });
+});
+
+describe("parseReceiptText on the text fixture", () => {
+  const r = parseReceiptText(fixture("sample-receipt.txt"), opts);
+  it("finds merchant, date and total", () => {
+    expect(r.merchant.value).toBe("Greenfield Market");
+    expect(r.merchant.confidence).toBeGreaterThan(0.8);
+    expect(r.date.value).toBe("2026-03-14");
+    expect(r.total.value).toBe(2589);
+    expect(r.subtotal).toBe(2375);
+    expect(r.tax).toBe(214);
+  });
+  it("extracts five line items and excludes totals/payment lines", () => {
+    expect(r.items.map((i) => i.description)).toEqual(["Organic Bananas", "Oat Milk 1L", "Free Range Eggs", "Cheddar Cheese", "Sparkling Water"]);
+    expect(r.items[1]).toMatchObject({ qty: 2, amount: 640 });
+    expect(r.items.reduce((a, i) => a + i.amount, 0)).toBe(2375);
+  });
+  it("has no reconciliation warning and suggests groceries", () => {
+    expect(r.warnings).toEqual([]);
+    expect(r.category.id).toBe("groceries");
+    expect(r.confidence).toBeGreaterThan(0.85);
+  });
+});
+
+describe("date handling", () => {
+  it("handles several formats", () => {
+    const d = (s: string, o = opts) => parseReceiptText(`Shop\n${s}\nTOTAL 1.00`, o).date.value;
+    expect(d("2025-12-31")).toBe("2025-12-31");
+    expect(d("Date: 31/12/2025")).toBe("2025-12-31");
+    expect(d("12/31/2025")).toBe("2025-12-31");
+    expect(d("5 Jan 2026")).toBe("2026-01-05");
+    expect(d("March 7, 2026")).toBe("2026-03-07");
+    expect(d("07-03-26")).toBe("2026-03-07");
+  });
+  it("flags ambiguous dates and honours the date-order option", () => {
+    const dmy = parseReceiptText("Shop\n03/04/2026\nTOTAL 1.00", { ...opts, dateOrder: "DMY" });
+    const mdy = parseReceiptText("Shop\n03/04/2026\nTOTAL 1.00", { ...opts, dateOrder: "MDY" });
+    expect(dmy.date.value).toBe("2026-04-03");
+    expect(mdy.date.value).toBe("2026-03-04");
+    expect(dmy.warnings.join(" ")).toMatch(/ambiguous/i);
+    expect(dmy.date.confidence).toBeLessThan(0.7);
+  });
+  it("defaults to today with a warning when no date exists", () => {
+    const r = parseReceiptText("Shop\nTOTAL 1.00", opts);
+    expect(r.date.value).toBe("2026-06-15");
+    expect(r.date.confidence).toBe(0);
+    expect(r.warnings.join(" ")).toMatch(/No date/);
+  });
+  it("ignores implausible years and warns on future dates", () => {
+    expect(parseReceiptText("Shop\n1999-01-01\nTOTAL 1.00", opts).date.confidence).toBe(0);
+    expect(parseReceiptText("Shop\n2026-12-01\nTOTAL 1.00", opts).warnings.join(" ")).toMatch(/future/);
+  });
+});
+
+describe("total detection", () => {
+  it("prefers grand total over total, and ignores subtotal/total savings", () => {
+    const r = parseReceiptText("Shop\nSubtotal 10.00\nTotal savings 1.00\nTotal 11.50\nGrand Total 11.60", opts);
+    expect(r.total.value).toBe(1160);
+  });
+  it("reads a total whose amount is on the next line", () => {
+    expect(parseReceiptText("Shop\nTOTAL\n42.10", opts).total.value).toBe(4210);
+  });
+  it("falls back to the largest amount with low confidence", () => {
+    const r = parseReceiptText("Shop\nWidget 4.00\nGadget 9.00", opts);
+    expect(r.total.value).toBe(900);
+    expect(r.total.confidence).toBeLessThan(0.5);
+    expect(r.warnings.join(" ")).toMatch(/largest amount/);
+  });
+  it("reports a missing total", () => {
+    const r = parseReceiptText("Just words here\nand more words", opts);
+    expect(r.total.value).toBeNull();
+    expect(r.warnings.join(" ")).toMatch(/No total/);
+  });
+});
+
+describe("line items", () => {
+  it("handles qty forms, discounts, and wrapped descriptions", () => {
+    const text = ["Corner Bistro", "2024-05-02", "2 x Latte 9.00", "Pasta x2 24.00", "Wrapped Item Name", "   1  7.50", "Coupon 2.00", "TOTAL 38.50"].join("\n");
+    const r = parseReceiptText(text, opts);
+    expect(r.items).toEqual([
+      { description: "Latte", qty: 2, amount: 900 },
+      { description: "Pasta", qty: 2, amount: 2400 },
+      { description: "Wrapped Item Name", qty: 1, amount: 750 },
+      { description: "Coupon", qty: 1, amount: -200 },
+    ]);
+    expect(r.total.value).toBe(3850);
+    expect(r.warnings).toEqual([]);
+  });
+  it("warns when items do not add up", () => {
+    const r = parseReceiptText("Shop\n2025-01-02\nApple 1.00\nPear 2.00\nTOTAL 9.00", opts);
+    expect(r.warnings.join(" ")).toMatch(/do not add up/);
+    expect(r.total.confidence).toBeLessThanOrEqual(0.8);
+  });
+  it("treats qty-line amounts as unit prices when that reconciles", () => {
+    const r = parseReceiptText("Shop\n2025-01-02\n3 x Pen 2.00\nTOTAL 6.00", opts);
+    expect(r.items[0]).toMatchObject({ qty: 3, amount: 600 });
+    expect(r.warnings.join(" ")).toMatch(/unit prices/);
+  });
+  it("keeps the leading-number rule from eating units like 12 oz", () => {
+    const r = parseReceiptText("Shop\n2025-01-02\n12 oz Latte 5.00\nTOTAL 5.00", opts);
+    expect(r.items[0]).toMatchObject({ description: "12 oz Latte", qty: 1 });
+  });
+});
+
+describe("merchant detection", () => {
+  it("skips receipt headers and title-cases shouting names", () => {
+    const r = parseReceiptText("TAX INVOICE\nWelcome!\nBLUE HERON COFFEE\nTel 555 1234\nTOTAL 4.00", opts);
+    expect(r.merchant.value).toBe("Blue Heron Coffee");
+  });
+  it("uses explicit merchant lines", () => {
+    expect(parseReceiptText("Merchant: ACME CORP\nTOTAL 4.00", opts).merchant).toMatchObject({ value: "Acme Corp", confidence: 0.95 });
+  });
+  it("warns when nothing looks like a merchant", () => {
+    expect(parseReceiptText("12345\n2025-01-01\nTOTAL 1.00", opts).warnings.join(" ")).toMatch(/Merchant not found/);
+  });
+});
+
+describe("empty and category", () => {
+  it("handles empty text", () => {
+    const r = parseReceiptText("   \n\n", opts);
+    expect(r.confidence).toBe(0);
+    expect(r.warnings[0]).toMatch(/No text/);
+  });
+  it("scores category keywords with an explanation", () => {
+    expect(guessCategory("Copper Kettle Cafe", ["Flat white"])).toMatchObject({ id: "dining" });
+    expect(guessCategory("Acme", ["Widget"])).toMatchObject({ id: "other", confidence: 0.2 });
+    expect(guessCategory("Harbor Pharmacy", []).reason).toMatch(/pharmacy/);
+    expect(guessCategory("Embark Inc", []).id).toBe("other");
+  });
+});
+
+describe("CSV receipts", () => {
+  it("parses quoted CSV", () => {
+    expect(parseCsv('a,"b,c","d ""q"""\r\n1,2,3\n')).toEqual([["a", "b,c", 'd "q"'], ["1", "2", "3"]]);
+  });
+  it("turns a recognised CSV into line items", () => {
+    const { text, structured } = csvToReceiptText(fixture("sample-items.csv"));
+    expect(structured).toBe(true);
+    const r = parseReceiptText(text, opts);
+    expect(r.merchant.value).toBe("Greenfield Market");
+    expect(r.date.value).toBe("2026-03-14");
+    expect(r.items).toHaveLength(5);
+    expect(r.total.value).toBe(2375);
+    expect(r.items.find((i) => i.description === "Oat Milk 1L")).toMatchObject({ qty: 2, amount: 640 });
+  });
+  it("falls back to joining cells for unknown headers", () => {
+    const { text, structured } = csvToReceiptText("Shop\nLatte,4.50\nTotal,4.50");
+    expect(structured).toBe(false);
+    expect(parseReceiptText(text, opts).total.value).toBe(450);
+  });
+});
