@@ -19,11 +19,14 @@ These are the known limits as of this version. Nothing here is hidden behind a "
 
 ## Parsing
 
+- **Space-separated thousands** (`1 299.00`) are read as one amount, so a quantity directly before a three-digit price on the same line (`4 120.00`) can be read as `4120.00`. Check the total.
+- **Refunds.** Receipts with a negative or zero total are not supported; the total field rejects them.
 - **Amounts need two decimals.** `Total 45` is not recognised as money; `45.00` is. Currencies without minor units (for example JPY, KRW) are not supported.
 - **One currency per ledger.** The currency setting only changes display. Receipt symbols are not read, and there is no conversion.
 - **Ambiguous dates** such as `03/04/2026` follow the day-first or month-first setting. The parser warns but cannot know which is right.
 - **Receipt styles.** The rules assume the usual layout: name at the top, items with the price at the end of the line, then subtotal, tax, total. Receipts where prices sit on a separate line from the description (beyond the simple wrapped-line case), tip lines, service charges, split payments, foreign-language labels (`Gesamt`, `Total TTC`) and handwritten receipts are not handled well. Service charge and tip lines are excluded from items, so items + tax may not equal the total; a warning appears.
 - **Quantity detection** is heuristic (`2 x`, `x2`, small leading integer). Weighted items (`0.452 kg @ 3.20`) are read as a single line with the last amount.
+- **CSV receipts.** When a CSV has a `qty` column, a `price` column is read as the price of one unit and multiplied by `qty`. Columns named `amount`, `line_total`, `total` or `cost` are read as line totals.
 - **Category guess** is a keyword list. A merchant name with no keyword (for example a surname-based shop) falls back to "Other". The categories are fixed; there is no custom category editor.
 
 ## Budgets and anomalies
@@ -38,12 +41,14 @@ These are the known limits as of this version. Nothing here is hidden behind a "
 
 - Data lives in the browser's `localStorage` (usually about 5 MB per origin). Receipt images are **not** stored, only the extracted fields, so a saved receipt cannot be re-opened as an image later.
 - Clearing site data, using private browsing, or switching browsers loses the ledger unless you saved a JSON backup. There is no sync between devices.
-- Loading sample data or a JSON file replaces the stored receipts; it does not merge.
+- Loading sample data or a JSON file replaces the stored receipts; it does not merge. If receipts are stored, the app asks first.
+- If the stored data cannot be read, the original text is copied to `receipt-ledger:v1:corrupt` (or `:2`, `:3`, ... if that key is taken). The app never deletes these copies, not even with Clear all data. Remove them in your browser's storage tools if you no longer need them.
 - There is no encryption. Anyone with access to the browser profile can read the data.
 
 ## Export
 
 - CSV has one row per receipt with line items joined into one cell. It does not include one row per item.
+- The CSV export cannot be loaded back. Scanning it reads it as plain text. Use "Save data as JSON" to back up and restore.
 - The HTML report is a static snapshot of the selected month (or all months) and is not updated afterwards.
 
 ## Testing

@@ -8,7 +8,7 @@ A local-first receipt scanner and monthly budget tracker. Add a receipt (photo, 
 
 | Area | Behaviour |
 | --- | --- |
-| Image receipts (JPG, PNG, WebP) | OCR with [Tesseract.js](https://github.com/naptha/tesseract.js) (English). The worker, WASM core and language data are vendored under `public/vendor/tesseract`. |
+| Image receipts (JPG, PNG, WebP) | OCR with [Tesseract.js](https://github.com/naptha/tesseract.js) (English). The worker, WASM core and language data are copied into `public/vendor/tesseract` at build time (generated and git-ignored, not committed). |
 | PDF receipts | Text layer read with [PDF.js](https://mozilla.github.io/pdf.js/). A PDF with no text layer is rendered page by page (first 3 pages) and sent through the same OCR. |
 | TXT and CSV | Parsed directly. A CSV with `description`/`item` and `amount`/`price` columns (plus optional `qty`, `merchant`, `date`) becomes line items. Any other CSV is read as plain text. |
 | Pasted text, manual entry | Same parser and review form. |
@@ -19,7 +19,7 @@ A local-first receipt scanner and monthly budget tracker. Add a receipt (photo, 
 | Anomalies | Large purchase against the category's median, single purchase as a share of the monthly budget, and possible duplicates. Rules are listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). |
 | Views | Overview (donut, category meters, alerts, six-month trend), Ledger (search, category filter, edit, delete), month filter including "All months". |
 | Export | CSV of the filtered month, a standalone HTML report (inline CSS and SVG, no scripts), and JSON save/load of all data. |
-| Persistence | `localStorage`. Corrupt or incompatible stored data falls back to an empty ledger instead of crashing. |
+| Persistence | `localStorage`. If stored data is unreadable, from a newer version, or has invalid receipts, the app keeps the original text under `receipt-ledger:v1:corrupt`, shows a notice, and does not overwrite the stored data until you change something. |
 
 ![Review a scanned receipt](docs/images/scan-review.png)
 
@@ -46,7 +46,7 @@ The try-it path with no files: Budgets & data, then "Load sample data", or Scan 
 
 ```bash
 npm run lint         # eslint + tsc --noEmit
-npm test             # vitest unit tests (70 tests)
+npm test             # vitest unit tests (90 tests)
 npm run test:e2e     # builds, serves the production build, runs Playwright (14 tests)
 npm run screenshots  # regenerates docs/images
 ```
