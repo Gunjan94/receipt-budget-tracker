@@ -292,3 +292,63 @@ test.describe("ledger, export and backup", () => {
     await expect(page.getByTestId("tx-row")).toHaveCount(12);
   });
 });
+
+test.describe("stored data safety", () => {
+  const KEY = "receipt-ledger:v1";
+  const BACKUP = "receipt-ledger:v1:corrupt";
+  const tx = (merchant: string, date = "2026-03-01") => ({ id: merchant.replace(/\W/g, "-"), merchant, date, total: 100, category: "other" });
+  const cases = [
+    { name: "truncated JSON", raw: '{"version":1,"transactions":[{"id":"a","merchant":"My Real Cafe"', notice: /could not be read/ },
+    { name: "newer version", raw: JSON.stringify({ version: 2, settings: {}, transactions: [tx("My Real Cafe")] }), notice: /Unsupported data version: 2/ },
+    { name: "one invalid receipt", raw: JSON.stringify({ version: 1, settings: {}, transactions: [tx("Good"), tx("Bad", "2026-13-45"), tx("Good2")] }), notice: /1 saved receipt was invalid/ },
+  ];
+  for (const c of cases) {
+    test(`${c.name}: original is kept, a notice is shown, nothing is saved until an edit`, async ({ page }) => {
+      await page.addInitScript(([key, raw]) => {
+        if (!localStorage.getItem("seeded")) {
+          localStorage.setItem(key, raw);
+          localStorage.setItem("seeded", "1");
+        }
+      }, [KEY, c.raw]);
+      await openApp(page);
+      await expect(page.getByRole("alert").filter({ hasText: c.notice })).toBeVisible();
+      expect(await page.evaluate((k) => localStorage.getItem(k), KEY)).toBe(c.raw);
+      expect(await page.evaluate((k) => localStorage.getItem(k), BACKUP)).toBe(c.raw);
+
+      await page.reload();
+      expect(await page.evaluate((k) => localStorage.getItem(k), KEY)).toBe(c.raw);
+
+      await goTab(page, "Budgets & data");
+      await page.getByLabel("Total monthly budget").fill("500");
+      await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), KEY)).not.toBe(c.raw);
+      expect(await page.evaluate((k) => localStorage.getItem(k), BACKUP)).toBe(c.raw);
+    });
+  }
+
+  test("sample data and JSON import ask before replacing receipts", async ({ page }) => {
+    await openApp(page);
+    await goTab(page, "Scan receipt");
+    await page.getByRole("button", { name: "Enter manually" }).click();
+    await page.getByLabel("Merchant").fill("My Real Cafe");
+    await page.getByLabel("Total").fill("4.50");
+    await page.getByRole("button", { name: "Save to ledger" }).click();
+    await expect(page.getByTestId("tx-row")).toContainText("My Real Cafe");
+
+    await goTab(page, "Budgets & data");
+    await page.getByRole("button", { name: "Load sample data" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: /replaces the 1 stored receipt/ })).toBeVisible();
+    await page.getByRole("button", { name: "Keep them" }).click();
+    await expect(page.getByText("1 receipt stored")).toBeVisible();
+
+    const json = JSON.stringify({ app: "receipt-ledger", version: 1, settings: {}, transactions: [tx("Imported Shop")] });
+    await page.getByLabel("Load JSON file").setInputFiles({ name: "d.json", mimeType: "application/json", buffer: Buffer.from(json) });
+    await expect(page.getByRole("alert").filter({ hasText: /replaces the 1 stored receipt/ })).toBeVisible();
+        await expect(page.getByText("Loaded 1 receipts.")).toHaveCount(0);
+    await page.getByRole("button", { name: "Yes, replace my receipts" }).click();
+    await expect(page.getByText("Loaded 1 receipts.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Load sample data" }).click();
+    await page.getByRole("button", { name: "Yes, replace my receipts" }).click();
+    await expect(page.getByText(/Sample data loaded/)).toBeVisible();
+  });
+});
