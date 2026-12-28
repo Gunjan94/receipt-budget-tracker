@@ -46,14 +46,14 @@ The try-it path with no files: Budgets & data, then "Load sample data", or Scan 
 
 ```bash
 npm run lint         # eslint + tsc --noEmit
-npm test             # vitest unit tests (90 tests)
-npm run test:e2e     # builds, serves the production build, runs Playwright (18 tests)
+npm test             # vitest unit tests (112 tests)
+npm run test:e2e     # builds, serves the production build, runs Playwright (23 tests)
 npm run screenshots  # regenerates docs/images
 ```
 
 First time only: `npx playwright install chromium`.
 
-Unit tests cover the parser (amounts, dates, totals, items, merchant, categories, CSV), budget and category totals, month filtering, anomaly rules, draft validation, localStorage and JSON import/export validation, CSV escaping and the HTML report (including escaping and no scripts).
+Unit tests cover the parser (amounts, dates, totals, items, merchant, categories, CSV), a table of 14 realistic Singapore receipts that pins merchant, date and total (`tests/corpus.test.ts`), budget and category totals, month filtering, anomaly rules, draft validation, localStorage and JSON import/export validation, CSV escaping and the HTML report (including escaping and no scripts).
 
 Browser tests run against the production build, which ships a same-origin Content-Security-Policy. They cover the overview and month filter, budget changes, receipt capture from TXT, CSV, pasted text and PDF, editing and saving, validation, real in-browser OCR of the fixture PNG and of a scanned PDF (asserting that every request goes to the local origin), CSV and HTML report downloads, search and delete, and a JSON backup/restore round trip. "Today" is frozen to 2026-03-20 so the results are deterministic.
 
