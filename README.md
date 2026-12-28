@@ -47,7 +47,7 @@ The try-it path with no files: Budgets & data, then "Load sample data", or Scan 
 ```bash
 npm run lint         # eslint + tsc --noEmit
 npm test             # vitest unit tests (90 tests)
-npm run test:e2e     # builds, serves the production build, runs Playwright (14 tests)
+npm run test:e2e     # builds, serves the production build, runs Playwright (18 tests)
 npm run screenshots  # regenerates docs/images
 ```
 

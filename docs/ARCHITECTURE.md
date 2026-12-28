@@ -64,7 +64,7 @@ The anomaly baseline is the user's own history in the same category. With fewer 
 
 ## State and persistence
 
-`App.tsx` holds one `AppData` object (`version`, `settings`, `transactions`) in React state and writes it to `localStorage` key `receipt-ledger:v1` on every change. On load and on JSON import the data goes through `validateAppData`, which rejects a wrong overall shape and drops individual invalid or duplicate-id transactions (the import reports how many). A failed write (quota, private mode) shows a banner telling the user to save JSON.
+`App.tsx` holds one `AppData` object (`version`, `settings`, `transactions`) in React state and writes it to `localStorage` key `receipt-ledger:v1` on every change. On load and on JSON import the data goes through `validateAppData`, which rejects a wrong overall shape and drops individual invalid or duplicate-id transactions (the import reports how many). If the stored data is unreadable, from another version, or has invalid receipts, `loadData` copies the raw text to `receipt-ledger:v1:corrupt`, `App.tsx` shows a notice, and nothing is written back until the user changes something. A failed write (quota, private mode) shows a banner telling the user to save JSON.
 
 ## Security notes
 
