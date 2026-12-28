@@ -5,7 +5,7 @@ const MAX_CENTS = 9_999_999_999; // 99,999,999.99
 /**
  * Parse an amount into integer cents.
  * strict=true  : receipt text; a decimal part of exactly two digits is required ("12.50", "1,234.56", "12,50").
- * strict=false : user input; "12", "12.5" and "1,234" are accepted too.
+ * strict=false : user input; "12", "12.5" and "1,234" are accepted too. "12.345" and "1e3" are rejected.
  * Returns null when the value is not a usable amount.
  */
 export function parseAmount(raw: string, strict = false): number | null {
@@ -16,6 +16,7 @@ export function parseAmount(raw: string, strict = false): number | null {
     /^\(.*\)$/.test(trimmed) || /^[^\d(]*[-−–]/.test(trimmed) || /[-−–]$/.test(trimmed);
   const s = trimmed.replace(/[^\d.,]/g, "");
   if (!/\d/.test(s)) return null;
+  if (!strict && /\d[eE][+-]?\d/.test(trimmed)) return null;
 
   const sep = Math.max(s.lastIndexOf("."), s.lastIndexOf(","));
   let intDigits = s.replace(/[.,]/g, "");
@@ -23,6 +24,8 @@ export function parseAmount(raw: string, strict = false): number | null {
   if (sep >= 0) {
     const after = s.slice(sep + 1);
     const isDecimal = strict ? after.length === 2 : after.length >= 1 && after.length <= 2;
+    // Typed input: "12.345" is neither money nor a thousands group. "1,234" and "1.234.567" are.
+    if (!strict && after.length >= 3 && !/^\d{1,3}(?:,\d{3})+$|^\d{1,3}(?:\.\d{3}){2,}$/.test(s)) return null;
     if (isDecimal) {
       intDigits = s.slice(0, sep).replace(/[.,]/g, "");
       frac = after;

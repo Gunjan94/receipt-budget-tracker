@@ -9,8 +9,8 @@ export interface CategoryMeta {
 }
 
 export const CATEGORIES: CategoryMeta[] = [
-  { id: "groceries", label: "Groceries", color: "#b8532e", keywords: ["grocer", "supermarket", "market", "mart", "fresh", "bakery", "produce", "organic", "deli", "butcher", "fairprice", "trader", "whole foods", "milk", "bread", "eggs"] },
-  { id: "dining", label: "Dining", color: "#e0a030", keywords: ["cafe", "coffee", "restaurant", "pizza", "burger", "bistro", "kitchen", "grill", "diner", "sushi", "ramen", "bar", "pub", "noodle", "tea", "latte", "espresso", "brew", "taco", "bbq"] },
+  { id: "groceries", label: "Groceries", color: "#b8532e", keywords: ["grocer", "supermarket", "market", "mart", "fresh", "bakery", "produce", "organic", "deli", "butcher", "fairprice", "trader", "whole foods", "cold storage", "sheng siong", "milk", "bread", "eggs"] },
+  { id: "dining", label: "Dining", color: "#e0a030", keywords: ["cafe", "coffee", "restaurant", "pizza", "burger", "bistro", "kitchen", "grill", "diner", "sushi", "ramen", "bar", "pub", "noodle", "tea", "latte", "espresso", "brew", "taco", "bbq", "starbucks"] },
   { id: "transport", label: "Transport", color: "#8c5a3c", keywords: ["uber", "lyft", "taxi", "cab", "grab", "fuel", "petrol", "gas station", "shell", "parking", "transit", "metro", "rail", "bus", "toll", "ride"] },
   { id: "utilities", label: "Utilities", color: "#c58b1b", keywords: ["electric", "energy", "water", "internet", "broadband", "telecom", "mobile", "utility", "utilities", "power", "wireless", "phone bill"] },
   { id: "health", label: "Health", color: "#9a3b26", keywords: ["pharmacy", "clinic", "dental", "dentist", "hospital", "health", "drug", "medical", "optical", "vitamin", "doctor", "wellness"] },
@@ -38,7 +38,9 @@ export interface CategoryGuess {
 function hasWord(haystack: string, kw: string): boolean {
   const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Keyword must start at a word boundary, so "cafe" matches "cafeteria" but "bar" does not match "embark".
-  return new RegExp(`(?:^|[^a-z])${escaped}`, "i").test(haystack);
+  // Keywords of 3 letters or fewer must also end at one: "bar" matches "The Bar" but not "Barnes" or "Barley".
+  const end = kw.length <= 3 ? "(?![a-z])" : "";
+  return new RegExp(`(?:^|[^a-z])${escaped}${end}`, "i").test(haystack);
 }
 
 /** Keyword scoring: merchant hits count 3, line-item hits count 1. Fully transparent. */
