@@ -152,6 +152,7 @@ p.errors { padding-left: 14px; }
 .ledger-table tbody tr:hover { background: #fdf3da; }
 .ledger-table.compact td { padding: 7px 4px; }
 .ledger-table .actions { white-space: nowrap; text-align: right; }
+.ledger-table td.mono { white-space: nowrap; }
 .flag { color: var(--danger); font-weight: 700; cursor: help; }
 .filters { display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
 .filters .field { min-width: 220px; margin-bottom: 0; }
@@ -218,3 +219,6 @@ input.qty { text-align: right; }
   .big-number { font-size: 36px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (max-width: 480px) {
+  .ledger-table.compact td { padding: 7px 3px; font-size: 13px; }
+}

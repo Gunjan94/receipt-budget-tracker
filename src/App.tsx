@@ -30,16 +30,23 @@ interface Notice {
 
 export default function App() {
   const today = useMemo(() => todayIso(), []);
-  const [data, setData] = useState<AppData>(() => loadData());
+  const [loaded] = useState(loadData);
+  const [data, setData] = useState<AppData>(loaded.data);
+  const [loadProblem, setLoadProblem] = useState(loaded.problem);
   const [tab, setTab] = useState<Tab>("overview");
   const [month, setMonth] = useState<MonthFilter>(today.slice(0, 7));
   const [notice, setNotice] = useState<Notice | null>(null);
   const [editing, setEditing] = useState<{ title: string; draft: Draft } | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
+  // No backup copy of unreadable data could be written, so autosave stays off until the user downloads it or confirms.
+  const [saveHeld, setSaveHeld] = useState(loaded.backupFailed);
 
   useEffect(() => {
+    // After a failed or partial load, leave the stored original alone until the user changes something.
+    if (loaded.problem && data === loaded.data) return;
+    if (saveHeld) return;
     setSaveFailed(!saveData(data));
-  }, [data]);
+  }, [data, loaded, saveHeld]);
 
   useEffect(() => {
     if (!notice) return;
@@ -104,6 +111,12 @@ export default function App() {
     downloadText(`receipt-ledger-report-${stamp}.html`, "text/html", buildReportHtml({ transactions: data.transactions, settings: data.settings, month }));
     say("ok", "Report downloaded. Open it in any browser; it needs no network.");
   };
+  const downloadOriginal = () => {
+    if (loaded.original === null) return;
+    downloadText("receipt-ledger-saved-copy.json", "application/json", loaded.original);
+    setSaveHeld(false);
+    say("ok", saveHeld ? "Saved copy downloaded. Changes are saved in this browser again." : "Saved copy downloaded.");
+  };
   const exportJson = () => {
     downloadText(`receipt-ledger-data-${today}.json`, "application/json", serializeData(data));
     say("ok", "Data saved as JSON.");
@@ -159,6 +172,27 @@ export default function App() {
             <button className="btn ghost" aria-label="Dismiss message" onClick={() => setNotice(null)}>
               ✕
             </button>
+          </div>
+        )}
+        {loadProblem && (
+          <div className="notice notice-warn" role="alert">
+            <span>{loadProblem}</span>
+            <span className="row wrap">
+              {loaded.original !== null && (
+                <button className="btn" onClick={downloadOriginal}>
+                  Download the saved copy
+                </button>
+              )}
+              {saveHeld ? (
+                <button className="btn" onClick={() => setSaveHeld(false)}>
+                  Continue without a backup
+                </button>
+              ) : (
+                <button className="btn ghost" aria-label="Dismiss stored data warning" onClick={() => setLoadProblem(null)}>
+                  ✕
+                </button>
+              )}
+            </span>
           </div>
         )}
         {saveFailed && (

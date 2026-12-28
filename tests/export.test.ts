@@ -85,3 +85,31 @@ describe("file classification", () => {
     expect(classifyFile("r.docx", "application/zip")).toBe("unsupported");
   });
 });
+
+describe("audit regressions: export", () => {
+  it("F9: the id column is guarded like every other text cell", () => {
+    const t: Transaction = { ...sample[0], id: "=cmd|' /C calc'!A0" };
+    const rows = parseCsv(transactionsToCsv([t], settings));
+    expect(rows[1]).toHaveLength(CSV_HEADER.length);
+    expect(rows[1][9]).toBe("'=cmd|' /C calc'!A0");
+    const odd: Transaction = { ...sample[1], id: 'id,with"quote\nx' };
+    const rows2 = parseCsv(transactionsToCsv([odd], settings));
+    expect(rows2).toHaveLength(2);
+    expect(rows2[1]).toHaveLength(CSV_HEADER.length);
+    expect(rows2[1][9]).toBe('id,with"quote\nx');
+  });
+
+  it("F13: the report's generated date is the local date", () => {
+    const prev = process.env.TZ;
+    process.env.TZ = "Asia/Singapore";
+    try {
+      const generatedAt = new Date(2026, 3, 1, 0, 30).toISOString(); // 2026-04-01 00:30 local
+      expect(generatedAt.startsWith("2026-03-31")).toBe(true);
+      const html = buildReportHtml({ transactions: sample, settings, month: "2026-06", generatedAt });
+      expect(html).toContain("generated 2026-04-01");
+    } finally {
+      if (prev === undefined) delete process.env.TZ;
+      else process.env.TZ = prev;
+    }
+  });
+});

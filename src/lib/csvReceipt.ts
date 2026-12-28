@@ -64,6 +64,8 @@ export function csvToReceiptText(csv: string): { text: string; structured: boole
   const qi = colIndex(header, QTY_COLS);
   const mi = colIndex(header, MERCHANT_COLS);
   const dti = colIndex(header, DATE_COLS);
+  // With a qty column, a "price" column is the price of one unit; amount / line_total / total / cost columns are line totals.
+  const unitPrice = qi >= 0 && header[ai] === "price";
   const body = rows.slice(1);
   const lines: string[] = [];
   const first = body[0] ?? [];
@@ -73,13 +75,14 @@ export function csvToReceiptText(csv: string): { text: string; structured: boole
   let hasTotalRow = false;
   for (const r of body) {
     const desc = (r[di] ?? "").trim();
-    const cents = parseAmount(r[ai] ?? "", false);
-    if (!desc || cents === null) continue;
+    const parsed = parseAmount(r[ai] ?? "", false);
+    if (!desc || parsed === null) continue;
+    const qty = qi >= 0 ? Number(r[qi]) : 1;
+    const multiple = Number.isFinite(qty) && qty > 1;
+    const cents = unitPrice && multiple ? Math.round(parsed * qty) : parsed;
     if (/^total$/i.test(desc)) hasTotalRow = true;
     else if (!/^(sub\s*-?\s*total|tax|gst|vat)/i.test(desc)) running += cents;
-    const qty = qi >= 0 ? Number(r[qi]) : 1;
-    const prefix = Number.isFinite(qty) && qty > 1 ? `${qty} x ` : "";
-    lines.push(`${prefix}${desc}    ${toDecimal(cents)}`);
+    lines.push(`${multiple ? `${qty} x ` : ""}${desc}    ${toDecimal(cents)}`);
   }
   if (!hasTotalRow) lines.push(`TOTAL    ${toDecimal(running)}`);
   return { text: lines.join("\n"), structured: true };

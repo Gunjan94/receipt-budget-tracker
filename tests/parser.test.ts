@@ -195,3 +195,147 @@ describe("CSV receipts", () => {
     expect(parseReceiptText(text, opts).total.value).toBe(450);
   });
 });
+
+// Regression tests for the audit findings. Each input is the exact text from the audit report.
+describe("audit regressions: parser", () => {
+  const at = { today: "2026-03-20" };
+
+  it("F3: reads dot leaders glued to the amount", () => {
+    expect(findAmounts("Total....4.70").map((a) => a.cents)).toEqual([470]);
+    expect(findAmounts("Item ....3.50").map((a) => a.cents)).toEqual([350]);
+    expect(findAmounts("Total .... 4.70").map((a) => a.cents)).toEqual([470]);
+    const r = parseReceiptText("KOPITIAM\nChicken Rice.....3.50\nIced Tea......1.20\nTOTAL.....4.70", at);
+    expect(r.total).toMatchObject({ value: 470 });
+    expect(r.total.how).not.toMatch(/Largest/);
+    expect(r.items.map((i) => [i.description, i.amount])).toEqual([["Chicken Rice", 350], ["Iced Tea", 120]]);
+  });
+
+  it("F4: an item name that starts like a month is not a date", () => {
+    const r = parseReceiptText("PIZZA\n12/03/2026 19:00\n2 Marinara 12.50\nTotal 25.00", at);
+    expect(r.date.value).toBe("2026-03-12");
+    const r2 = parseReceiptText("PIZZA PLACE\n12/03/2026 19:00\n1 Margherita 14.00\n2 Coke 5.00\nSubtotal 19.00\nGST 1.71\nTotal 20.71", at);
+    expect(r2.date.value).toBe("2026-03-12");
+    expect(r2.date.how).not.toMatch(/Named-month/);
+  });
+  it("F4: real month names and abbreviations still parse", () => {
+    for (const line of ["14 Mar 2026", "14 March 2026", "14th Sept 2025", "Mar 14, 2026", "14-Dec-26", "3 Sep. 2025"]) {
+      const r = parseReceiptText(`Shop\n${line}\nTotal 1.00`, at);
+      expect(r.date.how, line).toMatch(/Named-month/);
+    }
+    expect(parseReceiptText("Shop\n14 Sept 2025\nTotal 1.00", at).date.value).toBe("2025-09-14");
+    expect(parseReceiptText("Shop\n14 Marz 2026\nTotal 1.00", at).date.how).toMatch(/No date/);
+  });
+
+  it("F5: a purchase date beats an expiry or return-by date", () => {
+    const text = "SHOP\n12/03/2026\nItem 10.00\nTotal 10.00\nVoucher valid until 31/12/2026\nReturn by 30/04/2026";
+    expect(parseReceiptText(text, at).date.value).toBe("2026-03-12");
+    const past = "SHOP\n12/03/2026\nItem 10.00\nTotal 10.00\nVoucher valid until 15/03/2026";
+    expect(parseReceiptText(past, at).date.value).toBe("2026-03-12");
+    // an expiry date alone is still better than nothing
+    expect(parseReceiptText("SHOP\nValid until 15/03/2026\nTotal 10.00", at).date.value).toBe("2026-03-15");
+  });
+
+  it("F6: a later 'Total GST' or 'Total Excl' line does not become the total", () => {
+    expect(parseReceiptText("Shop\nItem 10.00\nGST 0.90\nTotal 10.90\nTotal GST 0.90", at).total.value).toBe(1090);
+    const r = parseReceiptText("Shop\nItem 10.00\nTotal Incl GST 10.90\nTotal Excl GST 10.00\nGST 0.90", at);
+    expect(r.total.value).toBe(1090);
+  });
+
+  it("F7: a space as thousands separator is one amount", () => {
+    expect(findAmounts("Total 1 299.00").map((a) => a.cents)).toEqual([129900]);
+    const r = parseReceiptText("Shop\nTV S$1 299.00\nTotal 1 299.00", at);
+    expect(r.total.value).toBe(129900);
+    expect(r.items.map((i) => [i.description, i.amount])).toEqual([["TV", 129900]]);
+    expect(findAmounts("Coffee 3.50 4.20").map((a) => a.cents)).toEqual([350, 420]);
+  });
+
+  it("F8: Singapore payment lines are not items and can supply a total", () => {
+    for (const pay of ["NETS 5.00", "PayNow 5.00", "GrabPay 5.00", "Apple Pay 5.00", "Google Pay 5.00", "PayLah 5.00", "EZ-Link 5.00", "ezlink 5.00", "FAVE 5.00"]) {
+      const r = parseReceiptText(`FAIRPRICE\nItem 5.00\nTotal 5.00\n${pay}`, at);
+      expect(r.items.map((i) => i.description), pay).toEqual(["Item"]);
+      expect(r.warnings.join(" "), pay).not.toMatch(/do not add up/);
+    }
+    const noTotal = parseReceiptText("Shop\nItem 5.00\nNETS 5.00", at);
+    expect(noTotal.total.value).toBe(500);
+    expect(noTotal.total.how).toMatch(/Payment line/);
+  });
+
+  it("F10: CSV price is a unit price when a qty column exists", () => {
+    const { text } = csvToReceiptText("item,qty,price\nCoffee,2,3.50\nBagel,1,2.00");
+    const r = parseReceiptText(text, at);
+    expect(r.total.value).toBe(900);
+    expect(r.items.map((i) => [i.description, i.qty, i.amount])).toEqual([["Coffee", 2, 700], ["Bagel", 1, 200]]);
+  });
+  it("F10: CSV amount stays a line total", () => {
+    const { text } = csvToReceiptText("item,qty,amount\nCoffee,2,3.50\nBagel,1,2.00");
+    expect(parseReceiptText(text, at).total.value).toBe(550);
+  });
+
+  it("F11: short keywords match whole words only", () => {
+    expect(guessCategory("Barnes & Noble", ["Book 12.00"]).id).toBe("other");
+    expect(guessCategory("Business Centre Printing", []).id).toBe("other");
+    expect(guessCategory("Public Bank", []).id).toBe("other");
+    expect(guessCategory("Giant", ["Barley 2.00"]).id).toBe("other");
+    expect(guessCategory("The Bar", []).id).toBe("dining");
+    expect(guessCategory("City Bus", []).id).toBe("transport");
+    expect(guessCategory("Starbucks", []).id).toBe("dining");
+    expect(guessCategory("Cold Storage", []).id).toBe("groceries");
+  });
+
+  it("R1: a total line is skipped only for Total GST / Total Excl, not for Inc, with, w/ or (GST 9%) wordings", () => {
+    const total = (line: string) => parseReceiptText(`Shop\n14/03/2026\nItem A 20.00\nDiscount -5.00\n${line}`, at).total;
+    for (const [line, cents] of [
+      ["Total Inc GST 15.00", 1500],
+      ["Total with GST 15.00", 1500],
+      ["Total w/ GST 15.00", 1500],
+      ["TOTAL (GST 9%) 15.00", 1500],
+      ["Total Before Rounding 15.00", 1500],
+      ["Total Incl GST 15.00", 1500],
+    ] as const) {
+      expect(total(line), line).toMatchObject({ value: cents });
+      expect(total(line).how, line).not.toMatch(/Largest/);
+    }
+    const skipped = parseReceiptText("Shop\nItem 10.00\nTotal 10.90\nTotal GST 0.90\nTotal Excl GST 10.00\nTotal Tax 0.90\nTotal Before GST 10.00\nTotal Service Charge 1.00", at);
+    expect(skipped.total.value).toBe(1090);
+  });
+
+  it("R2: a quantity before a three-digit price is not merged into thousands", () => {
+    for (const [line, cents] of [["Steak 1 120.00", 12000], ["Wine 2 150.00", 15000], ["Table 12 Pax 3 250.00", 25000], ["Beer 3 100.00", 10000]] as const)
+      expect(findAmounts(line).map((a) => a.cents), line).toEqual([cents]);
+    const r = parseReceiptText("Wolfgang Steakhouse\n05/03/2026\nWagyu Steak 1 120.00\nWine 2 150.00\nSubtotal 270.00\nTotal 270.00", at);
+    expect(r.items.map((i) => i.amount)).toEqual([12000, 15000]);
+    expect(r.warnings.join(" ")).not.toMatch(/do not add up/);
+  });
+  it("R2: space thousands still merge with a currency symbol or on a total or payment line", () => {
+    expect(findAmounts("Total 1 234.56").map((a) => a.cents)).toEqual([123456]);
+    expect(findAmounts("Visa 1 234.56").map((a) => a.cents)).toEqual([123456]);
+    expect(findAmounts("Subtotal 1 234.56").map((a) => a.cents)).toEqual([123456]);
+    expect(findAmounts("TV S$1 299.00").map((a) => a.cents)).toEqual([129900]);
+    expect(findAmounts("Discount -$1 299.00").map((a) => a.cents)).toEqual([-129900]);
+  });
+
+  it("R5: Singapore and bubble tea keywords are Dining", () => {
+    for (const m of ["Tealive", "Barbecue Nation", "Bubble Tea House"]) expect(guessCategory(m, []).id, m).toBe("dining");
+  });
+
+  it("R6: a dot leader before a dd.mm.yy date is not an amount or an item", () => {
+    expect(findAmounts("Date.....14.03.26")).toEqual([]);
+    expect(findAmounts("Ref 12.05.24")).toEqual([]);
+    expect(findAmounts("Coffee 14.50").map((a) => a.cents)).toEqual([1450]);
+    const r = parseReceiptText("Shop\nDate.....14.03.26\nCoffee 4.50\nTotal 4.50", at);
+    expect(r.items.map((i) => i.description)).toEqual(["Coffee"]);
+    expect(r.warnings.join(" ")).not.toMatch(/do not add up/);
+    expect(parseReceiptText("Shop\nDate 12.50\nCoffee 4.50\nTotal 4.50", at).items.map((i) => i.description)).toEqual(["Coffee"]);
+  });
+
+  it("F14: loose money input rejects 3-digit fractions and exponents", () => {
+    expect(parseAmount("12.345")).toBeNull();
+    expect(parseAmount("0.125")).toBeNull();
+    expect(parseAmount("1e3")).toBeNull();
+    expect(parseAmount("1,234")).toBe(123400);
+    expect(parseAmount("1,234,567")).toBe(123456700);
+    expect(parseAmount("1.234.567")).toBe(123456700);
+    expect(parseAmount("1,234.5")).toBe(123450);
+    expect(parseAmount("12.5")).toBe(1250);
+  });
+});

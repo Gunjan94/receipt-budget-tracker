@@ -1,5 +1,6 @@
 import type { MonthFilter, Settings, Transaction } from "../types";
 import { CATEGORY_BY_ID } from "./categories";
+import { todayIso } from "./ids";
 import { formatMoney, toDecimal } from "./money";
 import { anomaliesForMonth, monthLabel, summarizeMonth, filterByMonth, monthlyTrend, type Anomaly } from "./stats";
 
@@ -26,7 +27,7 @@ export function transactionsToCsv(txns: Transaction[], settings: Settings): stri
         csvCell(t.items.map((i) => `${i.qty > 1 ? `${i.qty} x ` : ""}${i.description}: ${toDecimal(i.amount)}`).join("; ")),
         t.source,
         csvCell(t.notes),
-        t.id,
+        csvCell(t.id),
       ].join(","),
     );
   return [CSV_HEADER.join(","), ...rows].join("\r\n") + "\r\n";
@@ -61,7 +62,8 @@ export interface ReportInput {
 export function buildReportHtml({ transactions, settings, month, generatedAt = new Date().toISOString() }: ReportInput): string {
   const cur = settings.currency;
   const txns = filterByMonth(transactions, month).sort((a, b) => a.date.localeCompare(b.date));
-  const summary = summarizeMonth(transactions, settings, month, generatedAt.slice(0, 10));
+  const generatedOn = todayIso(new Date(generatedAt)); // local date, not the UTC date in the ISO string
+  const summary = summarizeMonth(transactions, settings, month, generatedOn);
   const anomalies: Anomaly[] = anomaliesForMonth(transactions, settings, month);
   const byId = new Map(transactions.map((t) => [t.id, t]));
   const statusText = { none: "No budget set", ok: "Within budget", warn: "Approaching budget", over: "Over budget" }[summary.status];
@@ -109,7 +111,7 @@ ul{padding-left:20px}li.high{color:#a4262c}li.warn{color:#8f3d1f}
 @media print{body{background:#fff;padding:0}main{border:0;box-shadow:none}}
 </style></head><body><main>
 <h1>Receipt Ledger</h1>
-<p class="meta">${escapeHtml(monthLabel(month))} · generated ${escapeHtml(generatedAt.slice(0, 10))} · currency ${escapeHtml(cur)}</p>
+<p class="meta">${escapeHtml(monthLabel(month))} · generated ${escapeHtml(generatedOn)} · currency ${escapeHtml(cur)}</p>
 <h2>Summary</h2>
 <p class="big">${escapeHtml(formatMoney(summary.spent, cur))}</p>
 <p><span class="pill">${escapeHtml(statusText)}</span> ${summary.budget > 0 ? `of ${escapeHtml(formatMoney(summary.budget, cur))} budget (${Math.round(summary.ratio * 100)}%), ${escapeHtml(formatMoney(summary.remaining, cur))} remaining` : ""} · ${summary.count} receipt${summary.count === 1 ? "" : "s"}</p>
