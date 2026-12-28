@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CATEGORIES } from "../lib/categories";
 import { parseAmount, toDecimal } from "../lib/money";
+import { parseDataJson } from "../lib/storage";
 import { CURRENCIES, type AppData, type CurrencyCode, type DateOrder, type Settings } from "../types";
 
 function MoneyInput({ label, value, onCommit }: { label: string; value: number; onCommit: (cents: number) => void }) {
@@ -50,7 +51,11 @@ interface Props {
 export function SettingsView({ data, onSettings, onLoadSample, onImport, onExportJson, onClear }: Props) {
   const s = data.settings;
   const fileRef = useRef<HTMLInputElement>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
+  // One inline confirmation for every action that replaces the stored receipts.
+  const [pending, setPending] = useState<{ warning: string; yes: string; run: () => void } | null>(null);
+  const n = data.transactions.length;
+  const receipts = `${n} stored receipt${n === 1 ? "" : "s"}`;
+  const replacing = (warning: string, run: () => void) => (n === 0 ? run() : setPending({ warning, yes: "Yes, replace my receipts", run }));
   const catSum = CATEGORIES.reduce((a, c) => a + (s.categoryBudgets[c.id] ?? 0), 0);
 
   return (
@@ -114,35 +119,49 @@ export function SettingsView({ data, onSettings, onLoadSample, onImport, onExpor
               hidden
               onChange={async (e) => {
                 const f = e.target.files?.[0];
-                if (f) onImport(await f.text());
+                if (f) {
+                  const text = await f.text();
+                  let valid = true;
+                  try {
+                    parseDataJson(text);
+                  } catch {
+                    valid = false;
+                  }
+                  // An invalid file replaces nothing, so it goes straight to App, which shows the error.
+                  if (valid) replacing(`This replaces the ${receipts} and your budgets with the file's contents.`, () => onImport(text));
+                  else onImport(text);
+                }
                 e.target.value = "";
               }}
             />
           </div>
           <hr />
           <div className="row wrap">
-            <button className="btn" onClick={onLoadSample}>
-              Load sample data
-            </button>
-            {confirmClear ? (
+            {pending ? (
               <>
+                <span role="alert">{pending.warning}</span>
                 <button
                   className="btn danger"
                   onClick={() => {
-                    onClear();
-                    setConfirmClear(false);
+                    pending.run();
+                    setPending(null);
                   }}
                 >
-                  Yes, delete all receipts
+                  {pending.yes}
                 </button>
-                <button className="btn ghost" onClick={() => setConfirmClear(false)}>
+                <button className="btn ghost" onClick={() => setPending(null)}>
                   Keep them
                 </button>
               </>
             ) : (
-              <button className="btn ghost" onClick={() => setConfirmClear(true)}>
-                Clear all data
-              </button>
+              <>
+                <button className="btn" onClick={() => replacing(`This replaces the ${receipts}. Budgets are kept.`, onLoadSample)}>
+                  Load sample data
+                </button>
+                <button className="btn ghost" onClick={() => setPending({ warning: `This deletes the ${receipts} and resets your budgets.`, yes: "Yes, delete all receipts", run: onClear })}>
+                  Clear all data
+                </button>
+              </>
             )}
           </div>
           <p className="muted small-print">Loading sample data or a JSON file replaces what is stored now.</p>
