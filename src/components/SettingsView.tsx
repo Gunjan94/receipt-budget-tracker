@@ -149,7 +149,7 @@ export function SettingsView({ data, onSettings, onLoadSample, onImport, onExpor
                 >
                   {pending.yes}
                 </button>
-                <button className="btn ghost" onClick={() => setPending(null)}>
+                <button className="btn ghost" autoFocus onClick={() => setPending(null)}>
                   Keep them
                 </button>
               </>

@@ -29,6 +29,7 @@ class MemoryStorage {
 }
 
 let store: MemoryStorage;
+const emptyStore = () => new MemoryStorage();
 beforeEach(() => {
   store = new MemoryStorage();
 });
@@ -150,6 +151,31 @@ describe("audit regressions: storage", () => {
     loadData(store);
     loadData(store);
     expect(store.getItem(`${CORRUPT_KEY}:2`)).toBeNull();
+  });
+
+  it("R8: stored null, {} and a missing version get plain-language notices", () => {
+    for (const raw of ["null", "{}", "[]", JSON.stringify({ transactions: [] }), JSON.stringify({ app: "other", version: 1, transactions: [] })]) {
+      store.setItem(STORAGE_KEY, raw);
+      const p = loadData(store).problem ?? "";
+      expect(p, raw).toMatch(/not in the format Receipt Ledger saves/);
+      expect(p, raw).not.toMatch(/file|export|undefined|JSON object/i);
+    }
+    store.setItem(STORAGE_KEY, JSON.stringify({ version: 2, transactions: [] }));
+    expect(loadData(store).problem).toMatch(/different version of the app \(version 2\)/);
+  });
+  it("R3: the unreadable original is returned so the app can offer it for download", () => {
+    store.setItem(STORAGE_KEY, "{nope");
+    const r = loadData(store);
+    expect(r.original).toBe("{nope");
+    expect(r.backupFailed).toBe(false);
+    expect(loadData(emptyStore()).original).toBeNull();
+  });
+  it("R4: a failed backup write is reported so autosave can wait", () => {
+    const noBackup = { getItem: (k: string) => (k === STORAGE_KEY ? "{nope" : null), setItem: () => { throw new Error("quota"); }, removeItem: () => {} };
+    const r = loadData(noBackup);
+    expect(r.backupFailed).toBe(true);
+    expect(r.original).toBe("{nope");
+    expect(r.problem).toMatch(/backup copy could not be written/);
   });
 
   it("F9: imported ids are restricted to a safe pattern", () => {

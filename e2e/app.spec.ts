@@ -299,7 +299,7 @@ test.describe("stored data safety", () => {
   const tx = (merchant: string, date = "2026-03-01") => ({ id: merchant.replace(/\W/g, "-"), merchant, date, total: 100, category: "other" });
   const cases = [
     { name: "truncated JSON", raw: '{"version":1,"transactions":[{"id":"a","merchant":"My Real Cafe"', notice: /could not be read/ },
-    { name: "newer version", raw: JSON.stringify({ version: 2, settings: {}, transactions: [tx("My Real Cafe")] }), notice: /Unsupported data version: 2/ },
+    { name: "newer version", raw: JSON.stringify({ version: 2, settings: {}, transactions: [tx("My Real Cafe")] }), notice: /different version of the app \(version 2\)/ },
     { name: "one invalid receipt", raw: JSON.stringify({ version: 1, settings: {}, transactions: [tx("Good"), tx("Bad", "2026-13-45"), tx("Good2")] }), notice: /1 saved receipt was invalid/ },
   ];
   for (const c of cases) {
@@ -324,6 +324,63 @@ test.describe("stored data safety", () => {
       expect(await page.evaluate((k) => localStorage.getItem(k), BACKUP)).toBe(c.raw);
     });
   }
+
+  for (const raw of ["null", "{}"]) {
+    test(`R8: stored ${raw} gives plain wording`, async ({ page }) => {
+      await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [KEY, raw]);
+      await openApp(page);
+      const alert = page.getByRole("alert").filter({ hasText: /could not be read/ });
+      await expect(alert).toContainText("not in the format Receipt Ledger saves");
+      await expect(alert).not.toContainText(/file|export|undefined/i);
+    });
+  }
+
+  test("R3: the notice offers the saved copy as a download", async ({ page }) => {
+    const raw = '{"version":1,"transactions":[{"id":"a","merchant":"My Real Cafe"';
+    await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [KEY, raw]);
+    await openApp(page);
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download the saved copy" }).click();
+    const file = await (await download).createReadStream();
+    let text = "";
+    for await (const chunk of file) text += chunk;
+    expect(text).toBe(raw);
+  });
+
+  test("R4: with no backup written, autosave waits for a download or a confirmation", async ({ page }) => {
+    const raw = '{"version":1,"transactions":[{"id":"a","merchant":"My Real Cafe"';
+    await page.addInitScript(
+      ([key, value]) => {
+        localStorage.setItem(key, value);
+        const set = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k: string, v: string) {
+          if (k.startsWith(`${key}:corrupt`)) throw new DOMException("quota", "QuotaExceededError");
+          return set.call(this, k, v);
+        };
+      },
+      [KEY, raw],
+    );
+    await openApp(page);
+    await expect(page.getByRole("alert").filter({ hasText: /backup copy could not be written/ })).toBeVisible();
+    await goTab(page, "Budgets & data");
+    await page.getByLabel("Total monthly budget").fill("500");
+    await page.waitForTimeout(300);
+    expect(await page.evaluate((k) => localStorage.getItem(k), KEY)).toBe(raw);
+
+    await page.getByRole("button", { name: "Continue without a backup" }).click();
+    await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), KEY)).not.toBe(raw);
+  });
+
+  test("R7: the Keep them button has focus when the confirmation appears", async ({ page }) => {
+    await openApp(page);
+    await loadSample(page);
+    await goTab(page, "Budgets & data");
+    await page.getByRole("button", { name: "Clear all data" }).click();
+    await expect(page.getByRole("button", { name: "Keep them" })).toBeFocused();
+    await page.getByRole("button", { name: "Keep them" }).click();
+    await page.getByRole("button", { name: "Load sample data" }).click();
+    await expect(page.getByRole("button", { name: "Keep them" })).toBeFocused();
+  });
 
   test("sample data and JSON import ask before replacing receipts", async ({ page }) => {
     await openApp(page);

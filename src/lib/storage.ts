@@ -155,6 +155,10 @@ export interface LoadResult {
   skipped: number;
   /** Plain-language notice when the stored data was unreadable or only partly loaded. */
   problem: string | null;
+  /** The raw stored text when there is a problem, so the app can offer it as a download. */
+  original: string | null;
+  /** True when the backup copy could not be written. The app then holds off autosaving. */
+  backupFailed: boolean;
 }
 
 /** Copy the raw stored text to CORRUPT_KEY, or the first free "<key>:<n>" slot if an older backup is there. Returns the key used. */
@@ -175,7 +179,7 @@ function backUp(storage: StorageLike, raw: string): string {
  * is copied to a backup key first and reported in `problem`; the stored original is not modified here.
  */
 export function loadData(storage: StorageLike | null = defaultStorage()): LoadResult {
-  const empty = (problem: string | null = null): LoadResult => ({ data: emptyData(), skipped: 0, problem });
+  const empty = (problem: string | null = null): LoadResult => ({ data: emptyData(), skipped: 0, problem, original: null, backupFailed: false });
   if (!storage) return empty();
   let raw: string | null;
   try {
@@ -188,22 +192,33 @@ export function loadData(storage: StorageLike | null = defaultStorage()): LoadRe
   let result: ValidationResult | null = null;
   let reason = "";
   try {
-    result = validateAppData(JSON.parse(raw));
-  } catch (e) {
-    reason = e instanceof SyntaxError ? "it is not valid JSON" : e instanceof Error ? e.message.replace(/\.$/, "") : "unknown error";
+    const parsed: unknown = JSON.parse(raw);
+    try {
+      result = validateAppData(parsed);
+    } catch {
+      const version = isRecord(parsed) ? parsed.version : undefined;
+      reason =
+        typeof version === "number" && version !== 1
+          ? `it was saved by a different version of the app (version ${version})`
+          : "it is not in the format Receipt Ledger saves";
+    }
+  } catch {
+    reason = "it is not valid JSON";
   }
 
-  if (result && result.skipped === 0) return { ...result, problem: null };
+  if (result && result.skipped === 0) return { ...result, problem: null, original: null, backupFailed: false };
 
   let kept: string;
+  let backupFailed = false;
   try {
     kept = `The original is kept in this browser under "${backUp(storage, raw)}" and is not changed until you edit something.`;
   } catch {
-    kept = "A backup copy could not be written (storage is full or blocked). The original stays in place until you edit something.";
+    backupFailed = true;
+    kept = "A backup copy could not be written (storage is full or blocked). Changes will not be saved until you download the original data or choose to continue without a backup.";
   }
-  if (!result) return empty(`Your saved data could not be read (${reason}), so the ledger starts empty. ${kept}`);
+  if (!result) return { ...empty(`Your saved data could not be read (${reason}), so the ledger starts empty. ${kept}`), original: raw, backupFailed };
   const n = result.skipped;
-  return { ...result, problem: `${n} saved receipt${n === 1 ? " was" : "s were"} invalid and left out. ${kept}` };
+  return { ...result, problem: `${n} saved receipt${n === 1 ? " was" : "s were"} invalid and left out. ${kept}`, original: raw, backupFailed };
 }
 
 export function saveData(data: AppData, storage: StorageLike | null = defaultStorage()): boolean {
