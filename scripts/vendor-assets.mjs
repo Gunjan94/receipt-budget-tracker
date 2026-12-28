@@ -13,7 +13,8 @@ const out = join(root, "public", "vendor");
 rmSync(out, { recursive: true, force: true });
 
 const tess = pkgDir("tesseract.js");
-const core = pkgDir("tesseract.js-core");
+// tesseract.js-core is a dependency of tesseract.js, so resolve it from there rather than from this repo.
+const core = dirname(createRequire(join(tess, "package.json")).resolve("tesseract.js-core/package.json"));
 const lang = pkgDir("@tesseract.js-data/eng");
 const pdfjs = pkgDir("pdfjs-dist");
 
