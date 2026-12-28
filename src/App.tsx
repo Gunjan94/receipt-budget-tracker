@@ -30,7 +30,9 @@ interface Notice {
 
 export default function App() {
   const today = useMemo(() => todayIso(), []);
-  const [data, setData] = useState<AppData>(() => loadData());
+  const [loaded] = useState(loadData);
+  const [data, setData] = useState<AppData>(loaded.data);
+  const [loadProblem, setLoadProblem] = useState(loaded.problem);
   const [tab, setTab] = useState<Tab>("overview");
   const [month, setMonth] = useState<MonthFilter>(today.slice(0, 7));
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -38,8 +40,10 @@ export default function App() {
   const [saveFailed, setSaveFailed] = useState(false);
 
   useEffect(() => {
+    // After a failed or partial load, leave the stored original alone until the user changes something.
+    if (loaded.problem && data === loaded.data) return;
     setSaveFailed(!saveData(data));
-  }, [data]);
+  }, [data, loaded]);
 
   useEffect(() => {
     if (!notice) return;
@@ -157,6 +161,14 @@ export default function App() {
           <div className={`notice notice-${notice.kind}`} role="status">
             {notice.text}
             <button className="btn ghost" aria-label="Dismiss message" onClick={() => setNotice(null)}>
+              ✕
+            </button>
+          </div>
+        )}
+        {loadProblem && (
+          <div className="notice notice-warn" role="alert">
+            {loadProblem}
+            <button className="btn ghost" aria-label="Dismiss stored data warning" onClick={() => setLoadProblem(null)}>
               ✕
             </button>
           </div>

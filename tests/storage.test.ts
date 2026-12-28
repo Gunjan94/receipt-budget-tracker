@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  CORRUPT_KEY,
   STORAGE_KEY,
   clearData,
   defaultSettings,
@@ -36,18 +37,18 @@ const data = (): AppData => ({ ...emptyData(), transactions: buildSampleTransact
 
 describe("localStorage persistence", () => {
   it("returns an empty ledger when nothing is stored", () => {
-    expect(loadData(store)).toEqual(emptyData());
+    expect(loadData(store).data).toEqual(emptyData());
   });
   it("round-trips data", () => {
     const d = data();
     expect(saveData(d, store)).toBe(true);
-    expect(loadData(store)).toEqual(d);
+    expect(loadData(store).data).toEqual(d);
   });
   it("recovers from corrupt JSON and wrong shapes instead of throwing", () => {
     store.setItem(STORAGE_KEY, "{nope");
-    expect(loadData(store)).toEqual(emptyData());
+    expect(loadData(store).data).toEqual(emptyData());
     store.setItem(STORAGE_KEY, JSON.stringify({ version: 2 }));
-    expect(loadData(store)).toEqual(emptyData());
+    expect(loadData(store).data).toEqual(emptyData());
   });
   it("reports a failed write (quota) without throwing", () => {
     const full = { getItem: () => null, setItem: () => { throw new Error("quota"); }, removeItem: () => {} };
@@ -56,10 +57,10 @@ describe("localStorage persistence", () => {
   it("clears", () => {
     saveData(data(), store);
     clearData(store);
-    expect(loadData(store)).toEqual(emptyData());
+    expect(loadData(store).data).toEqual(emptyData());
   });
   it("works with no storage at all", () => {
-    expect(loadData(null)).toEqual(emptyData());
+    expect(loadData(null).data).toEqual(emptyData());
     expect(saveData(data(), null)).toBe(false);
   });
 });
@@ -97,5 +98,70 @@ describe("JSON export / import", () => {
     expect(t).toMatchObject({ merchant: "Shop", total: 100, category: "other", source: "manual", tax: 0 });
     expect(t.items).toHaveLength(1);
     expect(t.items[0].qty).toBe(1);
+  });
+});
+
+describe("audit regressions: storage", () => {
+  const tx = (merchant: string, date = "2026-03-01") => ({ id: merchant, merchant, date, total: 100, category: "other" });
+
+  it("F1a: truncated JSON is kept under the corrupt key and reported", () => {
+    const raw = '{"version":1,"transactions":[{"id":"a","merchant":"My Real Cafe"';
+    store.setItem(STORAGE_KEY, raw);
+    const r = loadData(store);
+    expect(r.data).toEqual(emptyData());
+    expect(r.problem).toMatch(/could not be read/);
+    expect(store.getItem(CORRUPT_KEY)).toBe(raw);
+    expect(store.getItem(STORAGE_KEY)).toBe(raw);
+  });
+  it("F1b: a newer data version is kept, not overwritten", () => {
+    const raw = JSON.stringify({ version: 2, settings: {}, transactions: [tx("My Real Cafe")] });
+    store.setItem(STORAGE_KEY, raw);
+    const r = loadData(store);
+    expect(r.data.transactions).toEqual([]);
+    expect(r.problem).toMatch(/version/i);
+    expect(store.getItem(CORRUPT_KEY)).toBe(raw);
+    expect(store.getItem(STORAGE_KEY)).toBe(raw);
+  });
+  it("F1c: skipped receipts are counted and the original is kept", () => {
+    const raw = JSON.stringify({ version: 1, settings: {}, transactions: [tx("Good"), tx("Bad", "2026-13-45"), tx("Good2")] });
+    store.setItem(STORAGE_KEY, raw);
+    const r = loadData(store);
+    expect(r.data.transactions.map((t) => t.merchant)).toEqual(["Good", "Good2"]);
+    expect(r.skipped).toBe(1);
+    expect(r.problem).toMatch(/1 saved receipt/);
+    expect(store.getItem(CORRUPT_KEY)).toBe(raw);
+    expect(store.getItem(STORAGE_KEY)).toBe(raw);
+  });
+  it("F1: a clean load has no problem and writes no backup", () => {
+    saveData(data(), store);
+    const r = loadData(store);
+    expect(r.problem).toBeNull();
+    expect(store.getItem(CORRUPT_KEY)).toBeNull();
+  });
+  it("F1: an earlier backup is never overwritten", () => {
+    store.setItem(CORRUPT_KEY, "older backup");
+    store.setItem(STORAGE_KEY, "{nope");
+    loadData(store);
+    expect(store.getItem(CORRUPT_KEY)).toBe("older backup");
+    expect(store.getItem(`${CORRUPT_KEY}:2`)).toBe("{nope");
+  });
+  it("F1: loading twice does not pile up identical backups", () => {
+    store.setItem(STORAGE_KEY, "{nope");
+    loadData(store);
+    loadData(store);
+    expect(store.getItem(`${CORRUPT_KEY}:2`)).toBeNull();
+  });
+
+  it("F9: imported ids are restricted to a safe pattern", () => {
+    const id = (v: unknown) => sanitizeTransaction({ id: v, merchant: "m", date: "2026-01-01", total: 100 })!.id;
+    expect(id("abc-123_X")).toBe("abc-123_X");
+    for (const bad of ["=cmd|' /C calc'!A0", 'id,with"quote', "a\nb", "x".repeat(65), "", "has space"]) {
+      const out = id(bad);
+      expect(out, String(bad)).not.toBe(bad);
+      expect(out).toMatch(/^[\w-]{1,64}$/);
+    }
+    expect(id("x".repeat(64))).toHaveLength(64);
+    const item = sanitizeTransaction({ merchant: "m", date: "2026-01-01", total: 100, items: [{ id: "=1+1", description: "d", amount: 100 }] })!.items[0];
+    expect(item.id).toMatch(/^[\w-]{1,64}$/);
   });
 });

@@ -3,6 +3,8 @@ import { isCategoryId } from "./categories";
 import { uid } from "./ids";
 
 export const STORAGE_KEY = "receipt-ledger:v1";
+/** Unreadable or partly invalid stored data is copied here before anything can overwrite it. */
+export const CORRUPT_KEY = "receipt-ledger:v1:corrupt";
 export const EXPORT_APP_ID = "receipt-ledger";
 
 const SOURCES: TransactionSource[] = ["image-ocr", "pdf-text", "pdf-ocr", "text", "csv", "manual", "sample"];
@@ -46,12 +48,17 @@ function isIsoDate(v: unknown): v is string {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
+/** Imported ids end up in a CSV cell and in React keys, so only short plain tokens are kept. */
+function safeId(v: unknown): string {
+  return typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : uid();
+}
+
 function sanitizeItem(v: unknown): LineItem | null {
   if (!isRecord(v)) return null;
   const amount = cents(v.amount);
   if (amount === null || typeof v.description !== "string") return null;
   const qty = typeof v.qty === "number" && Number.isFinite(v.qty) && v.qty > 0 ? v.qty : 1;
-  return { id: typeof v.id === "string" && v.id ? v.id : uid(), description: v.description.slice(0, 200), qty, amount };
+  return { id: safeId(v.id), description: v.description.slice(0, 200), qty, amount };
 }
 
 export function sanitizeTransaction(v: unknown): Transaction | null {
@@ -60,7 +67,7 @@ export function sanitizeTransaction(v: unknown): Transaction | null {
   if (total === null || typeof v.merchant !== "string" || !v.merchant.trim() || !isIsoDate(v.date)) return null;
   const items = Array.isArray(v.items) ? v.items.map(sanitizeItem).filter((i): i is LineItem => i !== null) : [];
   return {
-    id: typeof v.id === "string" && v.id ? v.id : uid(),
+    id: safeId(v.id),
     merchant: v.merchant.trim().slice(0, 120),
     date: v.date,
     total,
@@ -142,16 +149,61 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
-/** Load from localStorage; corrupt or missing data falls back to an empty ledger rather than throwing. */
-export function loadData(storage: StorageLike | null = defaultStorage()): AppData {
-  if (!storage) return emptyData();
-  try {
-    const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return emptyData();
-    return validateAppData(JSON.parse(raw)).data;
-  } catch {
-    return emptyData();
+export interface LoadResult {
+  data: AppData;
+  /** Stored receipts that failed validation and were left out. */
+  skipped: number;
+  /** Plain-language notice when the stored data was unreadable or only partly loaded. */
+  problem: string | null;
+}
+
+/** Copy the raw stored text to CORRUPT_KEY, or the first free "<key>:<n>" slot if an older backup is there. Returns the key used. */
+function backUp(storage: StorageLike, raw: string): string {
+  for (let n = 1; ; n++) {
+    const key = n === 1 ? CORRUPT_KEY : `${CORRUPT_KEY}:${n}`;
+    const existing = storage.getItem(key);
+    if (existing === raw) return key;
+    if (existing === null) {
+      storage.setItem(key, raw);
+      return key;
+    }
   }
+}
+
+/**
+ * Load from localStorage. Missing data gives an empty ledger. Unreadable, wrong-version or partly invalid data
+ * is copied to a backup key first and reported in `problem`; the stored original is not modified here.
+ */
+export function loadData(storage: StorageLike | null = defaultStorage()): LoadResult {
+  const empty = (problem: string | null = null): LoadResult => ({ data: emptyData(), skipped: 0, problem });
+  if (!storage) return empty();
+  let raw: string | null;
+  try {
+    raw = storage.getItem(STORAGE_KEY);
+  } catch {
+    return empty("Browser storage could not be read, so the ledger starts empty.");
+  }
+  if (!raw) return empty();
+
+  let result: ValidationResult | null = null;
+  let reason = "";
+  try {
+    result = validateAppData(JSON.parse(raw));
+  } catch (e) {
+    reason = e instanceof SyntaxError ? "it is not valid JSON" : e instanceof Error ? e.message.replace(/\.$/, "") : "unknown error";
+  }
+
+  if (result && result.skipped === 0) return { ...result, problem: null };
+
+  let kept: string;
+  try {
+    kept = `The original is kept in this browser under "${backUp(storage, raw)}" and is not changed until you edit something.`;
+  } catch {
+    kept = "A backup copy could not be written (storage is full or blocked). The original stays in place until you edit something.";
+  }
+  if (!result) return empty(`Your saved data could not be read (${reason}), so the ledger starts empty. ${kept}`);
+  const n = result.skipped;
+  return { ...result, problem: `${n} saved receipt${n === 1 ? " was" : "s were"} invalid and left out. ${kept}` };
 }
 
 export function saveData(data: AppData, storage: StorageLike | null = defaultStorage()): boolean {
