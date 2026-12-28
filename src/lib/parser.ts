@@ -43,16 +43,21 @@ export interface ParseOptions {
 const CUR = String.raw`(?:S\$|A\$|C\$|US\$|[$€£₹])`;
 // An amount needs two decimals. Not preceded by a digit/separator (a run of 2+ dots is a leader, so it is allowed),
 // not followed by another digit or separator+digit, so dates like 12.05.2024 and phone-like strings are not read as money.
-// "1 299.00" (space as thousands separator) is one amount.
+// "1 299.00" (space as thousands separator) matches as one amount here; findAmounts keeps the space only when it is
+// safe (currency symbol, or a total/payment line), otherwise "Steak 1 120.00" would read as 1,120.00.
 const AMOUNT_RE = new RegExp(
   String.raw`(?<![\d,/])(?<!(?<!\.)\.)([-−–]?(?:${CUR}\s?)?[-−–]?(?:\d{1,3}(?: \d{3})+|\d[\d,.]*)[.,]\d{2})(?![\d]|[.,]\d)(\s?CR\b)?`,
   "gi",
 );
 
+const CUR_RE = new RegExp(CUR);
 const SUBTOTAL_RE = /sub\s*-?\s*total/i;
 const TAX_RE = /\b(sales\s+tax|tax|gst|vat|hst|pst|svc\s+tax)\b/i;
 const TOTAL_STRONG_RE = /\b(grand\s+total|total\s+due|amount\s+due|balance\s+due|total\s+amount|amount\s+payable|total\s+payable|net\s+total|total\s+to\s+pay)\b/i;
 const TOTAL_RE = /\btotal\b/i;
+// "Total GST 0.90" and "Total Excl GST 10.00" are parts of the bill, not the amount to pay.
+// "Total Inc GST", "Total with GST", "TOTAL (GST 9%)" and "Total Before Rounding" are the amount to pay.
+const TOTAL_PART_RE = /\btotal\s+(?:(?:sales\s+)?(?:gst|tax|vat|hst|pst|svc|service\s+charge)\b|\(?\s*(?:excl\w*|exc\b|ex\b|before\s+(?:gst|tax|vat|svc|service)))/i;
 const TOTAL_NOT_RE = /\b(total\s+(items?|qty|quantity|savings?|discount|points)|items?\s+total|qty\s+total)\b/i;
 const WALLETS = String.raw`nets|pay\s*now|grab\s*pay|apple\s*pay|google\s*pay|pay\s*lah|ez-?\s*link|fave`;
 const PAID_RE = new RegExp(String.raw`\b(amount\s+paid|paid|tendered|visa|master\s*card|amex|debit|credit\s+card|card\s+payment|payment|${WALLETS})\b`, "i");
@@ -91,12 +96,26 @@ function stripPercents(line: string): string {
 export function findAmounts(line: string): AmountHit[] {
   const out: AmountHit[] = [];
   const clean = stripPercents(line);
+  const summaryLine = SUBTOTAL_RE.test(line) || TOTAL_RE.test(line) || PAID_RE.test(line);
   for (const m of clean.matchAll(AMOUNT_RE)) {
-    const raw = (m[1] + (m[2] ?? "")).trim();
+    let full = m[0];
+    let index = m.index ?? 0;
+    let num = m[1];
+    // "Steak 1 120.00": a space group is thousands only with a currency symbol or on a total/payment line.
+    const lastSpace = num.lastIndexOf(" ");
+    if (lastSpace > 0 && !CUR_RE.test(num) && !summaryLine) {
+      const sign = /^[-−–]/.test(num) ? num[0] : "";
+      full = full.slice(lastSpace + 1);
+      index += lastSpace + 1;
+      num = sign + num.slice(lastSpace + 1);
+    }
+    // A date such as 14.03.26 (after a dot leader, or "Ref 12.05.24") is not money.
+    if (/^[-−–]?\d{1,2}\.\d{2}\.\d{2}$/.test(num) && Number(num.split(".")[1]) <= 12) continue;
+    const raw = (num + (m[2] ?? "")).trim();
     let cents = parseAmount(raw, true);
     if (cents === null) continue;
     if (/CR$/i.test(raw)) cents = -Math.abs(cents);
-    out.push({ cents, index: m.index ?? 0, raw: m[0] });
+    out.push({ cents, index, raw: full });
   }
   return out;
 }
@@ -224,11 +243,9 @@ function findTotal(lines: string[]): { hit: TotalHit | null; fallback: TotalHit 
     let priority = 0;
     if (TOTAL_STRONG_RE.test(line)) priority = 3;
     else if (TOTAL_RE.test(line)) {
-      // "Total GST 0.90" and "Total Excl GST 10.00" are parts of the bill, not the amount to pay. "Total Incl GST" is.
-      if ((TAX_RE.test(line) && !/\bincl\w*/i.test(line)) || /\b(excl\w*|before)\b/i.test(line)) return;
+      if (TOTAL_PART_RE.test(line)) return;
       priority = 2;
-    }
-    else if (PAID_RE.test(line) && !/change/i.test(line)) priority = 1;
+    } else if (PAID_RE.test(line) && !/change/i.test(line)) priority = 1;
     if (!priority) return;
     let amounts = findAmounts(line);
     if (amounts.length === 0 && priority >= 2) {
@@ -376,6 +393,10 @@ export function parseReceiptText(text: string, options: ParseOptions = {}): Pars
   let pendingDesc = "";
   lines.forEach((line, idx) => {
     if (idx === merchantHit.line) return;
+    if (/^\s*date\b/i.test(line)) {
+      pendingDesc = "";
+      return;
+    }
     const amounts = findAmounts(line);
     const isDiscount = DISCOUNT_RE.test(line);
     if (amounts.length === 0) {

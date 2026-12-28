@@ -243,7 +243,7 @@ describe("audit regressions: parser", () => {
 
   it("F7: a space as thousands separator is one amount", () => {
     expect(findAmounts("Total 1 299.00").map((a) => a.cents)).toEqual([129900]);
-    const r = parseReceiptText("Shop\nTV 1 299.00\nTotal 1 299.00", at);
+    const r = parseReceiptText("Shop\nTV S$1 299.00\nTotal 1 299.00", at);
     expect(r.total.value).toBe(129900);
     expect(r.items.map((i) => [i.description, i.amount])).toEqual([["TV", 129900]]);
     expect(findAmounts("Coffee 3.50 4.20").map((a) => a.cents)).toEqual([350, 420]);
@@ -280,6 +280,52 @@ describe("audit regressions: parser", () => {
     expect(guessCategory("City Bus", []).id).toBe("transport");
     expect(guessCategory("Starbucks", []).id).toBe("dining");
     expect(guessCategory("Cold Storage", []).id).toBe("groceries");
+  });
+
+  it("R1: a total line is skipped only for Total GST / Total Excl, not for Inc, with, w/ or (GST 9%) wordings", () => {
+    const total = (line: string) => parseReceiptText(`Shop\n14/03/2026\nItem A 20.00\nDiscount -5.00\n${line}`, at).total;
+    for (const [line, cents] of [
+      ["Total Inc GST 15.00", 1500],
+      ["Total with GST 15.00", 1500],
+      ["Total w/ GST 15.00", 1500],
+      ["TOTAL (GST 9%) 15.00", 1500],
+      ["Total Before Rounding 15.00", 1500],
+      ["Total Incl GST 15.00", 1500],
+    ] as const) {
+      expect(total(line), line).toMatchObject({ value: cents });
+      expect(total(line).how, line).not.toMatch(/Largest/);
+    }
+    const skipped = parseReceiptText("Shop\nItem 10.00\nTotal 10.90\nTotal GST 0.90\nTotal Excl GST 10.00\nTotal Tax 0.90\nTotal Before GST 10.00\nTotal Service Charge 1.00", at);
+    expect(skipped.total.value).toBe(1090);
+  });
+
+  it("R2: a quantity before a three-digit price is not merged into thousands", () => {
+    for (const [line, cents] of [["Steak 1 120.00", 12000], ["Wine 2 150.00", 15000], ["Table 12 Pax 3 250.00", 25000], ["Beer 3 100.00", 10000]] as const)
+      expect(findAmounts(line).map((a) => a.cents), line).toEqual([cents]);
+    const r = parseReceiptText("Wolfgang Steakhouse\n05/03/2026\nWagyu Steak 1 120.00\nWine 2 150.00\nSubtotal 270.00\nTotal 270.00", at);
+    expect(r.items.map((i) => i.amount)).toEqual([12000, 15000]);
+    expect(r.warnings.join(" ")).not.toMatch(/do not add up/);
+  });
+  it("R2: space thousands still merge with a currency symbol or on a total or payment line", () => {
+    expect(findAmounts("Total 1 234.56").map((a) => a.cents)).toEqual([123456]);
+    expect(findAmounts("Visa 1 234.56").map((a) => a.cents)).toEqual([123456]);
+    expect(findAmounts("Subtotal 1 234.56").map((a) => a.cents)).toEqual([123456]);
+    expect(findAmounts("TV S$1 299.00").map((a) => a.cents)).toEqual([129900]);
+    expect(findAmounts("Discount -$1 299.00").map((a) => a.cents)).toEqual([-129900]);
+  });
+
+  it("R5: Singapore and bubble tea keywords are Dining", () => {
+    for (const m of ["Tealive", "Barbecue Nation", "Bubble Tea House"]) expect(guessCategory(m, []).id, m).toBe("dining");
+  });
+
+  it("R6: a dot leader before a dd.mm.yy date is not an amount or an item", () => {
+    expect(findAmounts("Date.....14.03.26")).toEqual([]);
+    expect(findAmounts("Ref 12.05.24")).toEqual([]);
+    expect(findAmounts("Coffee 14.50").map((a) => a.cents)).toEqual([1450]);
+    const r = parseReceiptText("Shop\nDate.....14.03.26\nCoffee 4.50\nTotal 4.50", at);
+    expect(r.items.map((i) => i.description)).toEqual(["Coffee"]);
+    expect(r.warnings.join(" ")).not.toMatch(/do not add up/);
+    expect(parseReceiptText("Shop\nDate 12.50\nCoffee 4.50\nTotal 4.50", at).items.map((i) => i.description)).toEqual(["Coffee"]);
   });
 
   it("F14: loose money input rejects 3-digit fractions and exponents", () => {
